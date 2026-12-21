@@ -14,6 +14,7 @@ scripts/
 tests/
   disk-8020.test.sh     # 通道 B 回归测试
   app-orphans.test.sh   # 通道 C 回归测试
+  protection.test.sh    # 受保护资源与备份保留回归测试
   fixtures/             # 测试用固定样本
 docs/                   # 调研与设计记录
 SKILL.md                # 技能说明（agent 读取）
@@ -63,12 +64,15 @@ script-reference.md     # 脚本架构、数据格式与迭代清单
 - 判定标准是「是否可重建」，不是「占多少空间」。大文件不等于可删。
 - 声明集不完整时输出零结果：宁可报「零孤儿」，不给猜出来的清单。
 - 删除孤儿数据走废纸篓（`safe_remove`），Docker prune 等不可逆操作需要二次确认。
+- Docker 清理会跳过 `PROTECT_DOCKER_IMAGES` / `PROTECT_DOCKER_VOLUMES` 命中的受保护资源；命中时不做 `docker system prune -af --volumes`，仅清悬空镜像并按 `DOCKER_ROLLBACK_KEEP` 回收超期回滚镜像。
+- 兜底备份按 `RETENTION_RULES` 只保留最近 N 份（当前：kunpeng-agent 数据库备份与基础镜像归档各保留最新 1 份），旧的可清理。
 
 ## 测试
 
 ```bash
 ./tests/disk-8020.test.sh    # 12 项断言：递归状态污染、根层截断
 ./tests/app-orphans.test.sh  # 18 项断言：分级判定、声明集为空必须报零
+./tests/protection.test.sh   # 受保护 Docker 资源、回滚保留、兜底备份保留与排除路径
 ```
 
 修改任一脚本后，至少跑一遍 `bash -n` 与上述两个回归测试。

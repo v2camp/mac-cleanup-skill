@@ -13,7 +13,7 @@
 #    去重列表用 "|" 分隔关键词
 # ============================================================================
 
-DATA_VERSION="1.4.0"
+DATA_VERSION="1.5.0"
 
 # ── 去重列表 ─────────────────────────────────────────────────────────────────
 # 自动发现模块跳过已覆盖的路径，避免重复报告
@@ -153,6 +153,41 @@ LOGS_DIR="\$HOME/Library/Logs"
 LOGS_THRESHOLD=5120
 CRASH_DIR="\$HOME/Library/Application Support/CrashReporter"
 CRASH_THRESHOLD=1024
+
+# ── 受保护 Docker 资源（绝不清理）────────────────────────────────────────
+# 用途: kunpeng-agent 本地部署依赖的镜像、数据卷与构建缓存，避免 docker prune 误删。
+# 匹配: 支持精确值、前缀（foo:*）与通配符（*foo*），由引擎 cleanup_docker 读取。
+PROTECT_DOCKER_IMAGES=(
+  "kunpeng-agent:local"
+  "kunpeng-agent-base:*"
+  "*:rollback-*"
+  "*node:24-trixie-slim"
+  "*golang:1.26-trixie"
+  "*docker/dockerfile:1.7"
+  "*postgres:17-trixie"
+)
+PROTECT_DOCKER_VOLUMES=(
+  "ydisks-xianyu-helper_postgres_data"
+  "ydisks-xianyu-helper_app_data"
+  "ydisks-xianyu-helper_browser_data"
+)
+# 回滚镜像保留数量与匹配模式（与 kunpeng-agent 仓库 scripts/docker-gc.sh 的 KEEP=2 对齐）
+DOCKER_ROLLBACK_KEEP=2
+DOCKER_ROLLBACK_PATTERN="*:rollback-*"
+
+# ── 兜底备份保留策略（只保留最近 N 份，其余可清理）───────────────────────
+# 格式: "目录路径|glob模式|保留最近数量|显示名|阈值KB|提示语"
+# 阈值 0 表示始终列出；删除走 cache_remove，dry-run 安全。
+RETENTION_RULES=(
+  "/tmp|xianyu-db-backup-*.sql|1|kunpeng-agent 数据库备份|0|清理旧的 kunpeng-agent 数据库备份（保留最近 1 份）?"
+  "\$HOME/Library/Application Support/kunpeng-agent/base-image|kunpeng-agent-base-*.tar|1|kunpeng-agent 基础镜像兜底归档|0|清理旧的基础镜像兜底归档（保留最近 1 份）?"
+)
+
+# ── 不活跃项目清理排除路径（前缀匹配）───────────────────────────────────
+# kunpeng-agent 源码与前端依赖用于本地构建/部署，不参与编译产物清理。
+STALE_PROJECT_EXCLUDE=(
+  "\$HOME/Code/personal/kunpeng-agent"
+)
 
 # ── 不活跃项目编译产物扫描 ───────────────────────────────────────────────
 

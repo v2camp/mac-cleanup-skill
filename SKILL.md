@@ -1,7 +1,7 @@
 ---
 name: mac-cleanup
-description: Analyze macOS directories for safe disk cleanup, execute data-driven cleanup with 18 modules, auto-discover uncovered caches, audit orphaned app leftovers by bundle identity, and generate maintainable bash cleanup scripts. Use when the user asks to clean up Mac disk space, analyze cache/log directories, manage cleanup rules, scan for stale project artifacts, clean leftovers of uninstalled apps, generate maintenance scripts, or iterate on cleanup rules. Dual-loop dual-tier architecture — agent writes only ~/.mac-cleanup/data.txt, never skill code.
-version: 1.4.0
+description: Analyze macOS directories for safe disk cleanup, execute data-driven cleanup with 19 modules, auto-discover uncovered caches, audit orphaned app leftovers by bundle identity, and generate maintainable bash cleanup scripts. Use when the user asks to clean up Mac disk space, analyze cache/log directories, manage cleanup rules, scan for stale project artifacts, clean leftovers of uninstalled apps, generate maintenance scripts, or iterate on cleanup rules. Dual-loop dual-tier architecture — agent writes only ~/.mac-cleanup/data.txt, never skill code.
+version: 1.5.0
 ---
 
 # Mac Cleanup Skill
@@ -267,7 +267,7 @@ STALE_ARTIFACT_DEFS+=(                # 新增产物类型
 2. 在 `~/.mac-cleanup/data.txt` 头部用注释记录待办：`# TODO(code): 描述...`
 3. 由开发者决定是否在 `mac-cleanup.sh` 中新增专用函数
 
-**当前必须留在代码层的逻辑：** Docker prune（CLI+二次确认）、Homebrew cleanup、pnpm store prune、废纸篓 AppleScript、模拟器 dyld（sudo）、xcrun simctl。
+**当前必须留在代码层的逻辑：** Docker prune（CLI+二次确认+受保护资源检测）、Homebrew cleanup、pnpm store prune、废纸篓 AppleScript、模拟器 dyld（sudo）、xcrun simctl。
 
 ### 7. 手动操作提醒（SIP / GUI 条目）
 
@@ -299,6 +299,30 @@ MANUAL_REMINDERS=(
 
 **硬性规则：** 路径使用 `$HOME`；所有操作支持 `-n` dry-run；macOS bash 3.2 兼容。
 
+## 受保护资源与兜底备份（v1.5）
+
+`cleanup_docker` 会先扫描 `PROTECT_DOCKER_IMAGES` 与 `PROTECT_DOCKER_VOLUMES`：
+只要命中任一受保护资源，就跳过 `docker system prune -af --volumes`（不清构建缓存、镜像与卷），
+只提供「悬空镜像清理 + 超期回滚镜像回收」。回滚镜像按 `DOCKER_ROLLBACK_KEEP`（默认 2）保留最近几份，
+更早的按创建时间清理；`cleanup_stale_projects` 会跳过 `STALE_PROJECT_EXCLUDE` 前缀下的路径。
+
+当前 Tier 1 已登记 **kunpeng-agent 本地部署** 的不可清理项：
+
+| 类型 | 保护对象 | 原因 |
+|------|---------|------|
+| 镜像 | `kunpeng-agent:local` | 生产运行镜像 |
+| 镜像 | `kunpeng-agent-base:*` | 运行时基础镜像（Node/Playwright/Chromium），重建需下载 |
+| 镜像 | `*:rollback-*` | 回滚备份，只保留最近 2 个 |
+| 镜像 | `*node:24-trixie-slim`、`*golang:1.26-trixie`、`*docker/dockerfile:1.7`、`*postgres:17-trixie` | 离线重建所需构建/运行镜像 |
+| 数据卷 | `ydisks-xianyu-helper_postgres_data`、`ydisks-xianyu-helper_app_data`、`ydisks-xianyu-helper_browser_data` | 数据库、应用数据与浏览器数据 |
+| 构建缓存 | Docker build cache | 保留可避免下次构建重新下载 npm/Go 依赖 |
+| 兜底归档 | `~/Library/Application Support/kunpeng-agent/base-image/kunpeng-agent-base-*.tar` | 只保留最近 1 份，旧的可清理 |
+| 数据库备份 | `/tmp/xianyu-db-backup-*.sql` | 只保留最近 1 份，旧的可清理 |
+| 源码 | `~/Code/personal/kunpeng-agent` | 不参与不活跃项目编译产物清理 |
+
+兜底备份由 `RETENTION_RULES` 管理，格式 `目录|glob|保留数量|显示名|阈值KB|提示语`：
+按 mtime 倒序保留最近 N 份，其余经 `cache_remove` 清理（dry-run 安全）。
+
 ## 脚本速查
 
 ```bash
@@ -317,6 +341,7 @@ MANUAL_REMINDERS=(
 ./scripts/app-orphans.sh --verify ID  # 判定这些 bundle id 是否仍有主
 ./tests/disk-8020.test.sh     # 回归测试
 ./tests/app-orphans.test.sh   # 回归测试
+./tests/protection.test.sh    # 受保护资源与备份保留回归测试
 ```
 
 ## 工具函数

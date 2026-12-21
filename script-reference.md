@@ -12,6 +12,7 @@
 | `scripts/app-orphans.sh` | 发现通道 C | identity-first：声明减法找孤儿残留，只读；`--emit-rules` 写 Tier 2 | 开发者 |
 | `tests/disk-8020.test.sh` | 测试 | 通道 B 回归断言（递归状态污染 / 根层截断） | 开发者 |
 | `tests/app-orphans.test.sh` | 测试 | 通道 C 回归断言（分级 + 声明集为空必须报零） | 开发者 |
+| `tests/protection.test.sh` | 测试 | 受保护 Docker 资源、回滚保留、兜底备份保留与排除路径断言 | 开发者 |
 | `SKILL.md` | 文档 | agent 工作流指南 | 开发者 |
 
 ### 发现层三通道
@@ -172,12 +173,51 @@ STALE_ARTIFACT_DEFS=(
 
 脚本在 `STALE_PROJECT_DIR` 下查找 `STALE_DAYS` 天不活跃的项目，逐个检查这些目录。
 
+#### 受保护 Docker 资源 (v1.5)
+
+```bash
+PROTECT_DOCKER_IMAGES=(
+  "kunpeng-agent:local"
+  "kunpeng-agent-base:*"
+  "*:rollback-*"
+)
+PROTECT_DOCKER_VOLUMES=(
+  "ydisks-xianyu-helper_postgres_data"
+)
+DOCKER_ROLLBACK_KEEP=2
+DOCKER_ROLLBACK_PATTERN="*:rollback-*"
+```
+
+`cleanup_docker` 检测到任一受保护镜像或卷时，跳过 `docker system prune -af --volumes`，
+只清理悬空镜像并按 `DOCKER_ROLLBACK_KEEP` 回收超期回滚镜像；构建缓存不清理。
+
+#### 兜底备份保留策略 (v1.5)
+
+```bash
+RETENTION_RULES=(
+  "/tmp|xianyu-db-backup-*.sql|1|kunpeng-agent 数据库备份|0|清理旧备份?"
+)
+```
+
+格式：`目录路径|glob模式|保留最近数量|显示名|阈值KB|提示语`。按 mtime 倒序保留最新 N 份，
+其余走 `cache_remove`；阈值 0 表示始终列出。`cleanup_retention_backups` 模块执行。
+
+#### 不活跃项目排除路径 (v1.5)
+
+```bash
+STALE_PROJECT_EXCLUDE=(
+  "\$HOME/Code/personal/kunpeng-agent"
+)
+```
+
+前缀匹配：`cleanup_stale_projects` 会跳过这些目录及其子路径下的编译产物。
+
 ### 引擎层模块清单
 
 | # | 模块 | 函数 | 数据来源 | 特殊处理 |
 |---|------|------|---------|---------|
 | 1 | 代码签名缓存 | `cleanup_code_sign_clone` | CODE_SIGN_RULES | find + sudo rm |
-| 2 | Docker | `cleanup_docker` | 无 (CLI) | docker system prune + 日志 + 下载残留 |
+| 2 | Docker | `cleanup_docker` | PROTECT_DOCKER_IMAGES, PROTECT_DOCKER_VOLUMES, DOCKER_ROLLBACK_* | 受保护资源存在时跳过 system prune，仅清悬空镜像 + 超期回滚镜像；日志 + 下载残留 |
 | 3 | Xcode | `cleanup_xcode` | XCODE_CACHE_RULES | 模拟器用 xcrun simctl (CLI) |
 | 4 | 编辑器缓存 | `cleanup_editor_caches` | EDITOR_AS_CACHES, IDE_LIB_CACHES, SHIPIT_CACHES | 无 |
 | 5 | Homebrew | `cleanup_homebrew` | 无 (CLI) | `brew cleanup` 命令 |
@@ -194,6 +234,7 @@ STALE_ARTIFACT_DEFS=(
 | 16 | 自动发现 | `cleanup_auto_discover` | DEDUP_*, DISCOVER_* | 单次 find 扫描 |
 | 17 | 废纸篓 | `cleanup_trash` | 无 (CLI) | Finder AppleScript |
 | 18 | 孤儿数据 | `cleanup_orphan_ids` | ORPHAN_ID_RULES | `scripts/app-orphans.sh --verify` 复核 + safe_remove |
+| 19 | 兜底备份保留 | `cleanup_retention_backups` | RETENTION_RULES | 按 mtime 保留最近 N 份，其余 cache_remove |
 
 ### 性能优化
 
@@ -262,6 +303,7 @@ cd ~/.workbuddy/skills/mac-cleanup && pwd -P     # 应解析到开发目录
 - [ ] `bash -n` 语法检查（`set -euo pipefail` 下尤其注意 `$1` 空值）
 - [ ] `./tests/disk-8020.test.sh` 全绿
 - [ ] `./tests/app-orphans.test.sh` 全绿
+- [ ] `./tests/protection.test.sh` 全绿
 - [ ] 用 PATH 探针确认 dry-run 未调用真实 CLI（`pnpm` / `brew` / `xcrun`）
 - [ ] 确认 `~/.workbuddy/skills/mac-cleanup` 软链未断（`readlink` + `pwd -P`）
 - [ ] `./mac-cleanup.sh -n` 从软链路径跑一遍（软链断链时平台静默忽略，不会报错）

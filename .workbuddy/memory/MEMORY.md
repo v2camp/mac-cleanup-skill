@@ -50,3 +50,16 @@
 ## 数据层写作规范
 - `~/.mac-cleanup/data.txt` 里用 `\$HOME/...`（转义），与 Tier1 保持一致。
 - 新增 `DEDUP_*` 时注意 `set -u`：该变量由 Tier1 预声明，data.txt 里只能 `+=` 式拼接。
+
+## 受保护资源与兜底备份（v1.5）
+- `cleanup_docker` 检测到 `PROTECT_DOCKER_IMAGES` / `PROTECT_DOCKER_VOLUMES` 命中时，
+  不再执行 `docker system prune -af --volumes`，只清悬空镜像 + 按 `DOCKER_ROLLBACK_KEEP`（默认 2）
+  回收超期回滚镜像；构建缓存不清理。原因是 `-af --volumes` 会删掉 kunpeng-agent 的基础镜像、
+  回滚标签、构建镜像与数据卷（`ydisks-xianyu-helper_*`）。
+- kunpeng-agent 受保护项：`kunpeng-agent:local`、`kunpeng-agent-base:*`、`*:rollback-*`、
+  `*node:24-trixie-slim`、`*golang:1.26-trixie`、`*docker/dockerfile:1.7`、`*postgres:17-trixie`；
+  卷 `ydisks-xianyu-helper_postgres_data/app_data/browser_data`。
+- 兜底备份只保留最近 1 份：`/tmp/xianyu-db-backup-*.sql`、
+  `~/Library/Application Support/kunpeng-agent/base-image/kunpeng-agent-base-*.tar`（保留 `.fingerprint` 标记）；
+  旧文件由 `cleanup_retention_backups` 按 `RETENTION_RULES` 清理。
+- `STALE_PROJECT_EXCLUDE` 排除 `~/Code/personal/kunpeng-agent`，避免不活跃项目模块误删前端依赖。

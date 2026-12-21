@@ -187,6 +187,36 @@ calc_freed() {
   fi
 }
 
+# 判断名称是否命中保护/匹配模式列表（支持精确值、前缀与通配符）
+matches_any_pattern() {
+  local name="$1"; shift
+  local pattern
+  for pattern in "$@"; do
+    [ -z "$pattern" ] && continue
+    case "$name" in
+      $pattern) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# 判断路径是否命中排除列表（前缀匹配，目录下所有子路径一并排除）
+is_excluded_path() {
+  local path="$1"
+  local pattern
+  if [ ${#STALE_PROJECT_EXCLUDE[@]} -eq 0 ] 2>/dev/null; then
+    return 1
+  fi
+  for pattern in "${STALE_PROJECT_EXCLUDE[@]}"; do
+    [ -z "$pattern" ] && continue
+    eval "pattern=\"$pattern\""
+    case "$path" in
+      "$pattern"|"$pattern"/*) return 0 ;;
+    esac
+  done
+  return 1
+}
+
 
 # ============================================================================
 #  清理函数 — 每项独立，方便增删
@@ -365,6 +395,8 @@ cleanup_pnpm() {
 # ────────────────────────────────────────────────────────────────────────────
 # 5. Docker 清理（镜像/容器/卷/构建缓存）
 #    前提: Docker Desktop 需要在运行中
+#    保护: 检测到 PROTECT_DOCKER_IMAGES / PROTECT_DOCKER_VOLUMES 时，
+#          跳过 docker system prune -af --volumes，仅清理悬空镜像与超期回滚镜像
 # ────────────────────────────────────────────────────────────────────────────
 cleanup_docker() {
   section "Docker 未使用资源"
@@ -382,16 +414,48 @@ cleanup_docker() {
   echo "  当前 Docker 资源使用情况:"
   docker system df 2>/dev/null | sed 's/^/    /'
 
-  if confirm "清理所有未使用的 Docker 资源 (dangling 镜像、停止的容器、未用卷)?"; then
-    echo -e "  ${YELLOW}[!]${NC} 这会删除停止的容器和未使用的镜像，建议先确认没有重要数据"
-    if confirm "确认继续?"; then
-      if $DRY_RUN; then
-        echo -e "  ${YELLOW}[dry-run]${NC} 将执行: docker system prune -af --volumes"
-      else
-        docker system prune -af --volumes 2>/dev/null || true
-        echo -e "  ${GREEN}[✓]${NC} Docker 清理完成"
-        echo "  清理后:"
-        docker system df 2>/dev/null | sed 's/^/    /'
+  # ── 受保护资源检测（PROTECT_DOCKER_IMAGES / PROTECT_DOCKER_VOLUMES）──
+  local protected_images="" protected_volumes=""
+  local image_ref volume_name
+  while IFS= read -r image_ref; do
+    [ -z "$image_ref" ] && continue
+    if matches_any_pattern "$image_ref" "${PROTECT_DOCKER_IMAGES[@]}"; then
+      protected_images="${protected_images}${image_ref}"$'\n'
+    fi
+  done <<< "$(docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null || true)"
+  while IFS= read -r volume_name; do
+    [ -z "$volume_name" ] && continue
+    if matches_any_pattern "$volume_name" "${PROTECT_DOCKER_VOLUMES[@]}"; then
+      protected_volumes="${protected_volumes}${volume_name}"$'\n'
+    fi
+  done <<< "$(docker volume ls --format '{{.Name}}' 2>/dev/null || true)"
+
+  if [ -n "$protected_images" ] || [ -n "$protected_volumes" ]; then
+    echo -e "  ${YELLOW}[保护]${NC} 检测到受保护资源，跳过 docker system prune -af --volumes"
+    if [ -n "$protected_images" ]; then
+      echo -e "    受保护镜像:"
+      printf '%s' "$protected_images" | sed '/^$/d; s/^/      - /'
+    fi
+    if [ -n "$protected_volumes" ]; then
+      echo -e "    受保护卷:"
+      printf '%s' "$protected_volumes" | sed '/^$/d; s/^/      - /'
+    fi
+    echo -e "    ${DIM}构建缓存与受保护镜像/卷不会清理；仅处理悬空镜像与超期回滚镜像${NC}"
+
+    if confirm "清理悬空镜像 (dangling) 并回收超期回滚镜像?"; then
+      run_cli "docker image prune -f" docker image prune -f
+      cleanup_old_rollback_images
+    fi
+  else
+    if confirm "清理所有未使用的 Docker 资源 (dangling 镜像、停止的容器、未用卷)?"; then
+      echo -e "  ${YELLOW}[!]${NC} 这会删除停止的容器和未使用的镜像，建议先确认没有重要数据"
+      if confirm "确认继续?"; then
+        run_cli "docker system prune -af --volumes" docker system prune -af --volumes
+        if ! $DRY_RUN; then
+          echo -e "  ${GREEN}[✓]${NC} Docker 清理完成"
+          echo "  清理后:"
+          docker system df 2>/dev/null | sed 's/^/    /'
+        fi
       fi
     fi
   fi
@@ -429,6 +493,48 @@ cleanup_docker() {
   fi
 
   report_section
+}
+
+# 回滚镜像保留策略：只保留最近 DOCKER_ROLLBACK_KEEP 个，其余按创建时间从旧到新清理。
+cleanup_old_rollback_images() {
+  local keep="${DOCKER_ROLLBACK_KEEP:-2}"
+  local pattern="${DOCKER_ROLLBACK_PATTERN:-*:rollback-*}"
+  case "$keep" in
+    ''|*[!0-9]*) keep=2 ;;
+  esac
+  [ "$keep" -ge 1 ] 2>/dev/null || keep=2
+
+  local entries
+  entries=$(docker images --format '{{.CreatedAt}}|{{.Repository}}:{{.Tag}}' 2>/dev/null \
+    | while IFS='|' read -r created ref; do
+        [ -z "$ref" ] && continue
+        case "$ref" in
+          $pattern) printf '%s|%s\n' "$created" "$ref" ;;
+        esac
+      done \
+    | sort -r \
+    | cut -d'|' -f2)
+
+  if [ -z "$entries" ]; then
+    echo -e "  ${DIM}无回滚镜像需要回收${NC}"
+    return 0
+  fi
+
+  local idx=0 ref
+  while IFS= read -r ref; do
+    [ -z "$ref" ] && continue
+    idx=$((idx + 1))
+    [ "$idx" -le "$keep" ] && continue
+    if $DRY_RUN; then
+      echo -e "  ${YELLOW}[dry-run]${NC} 将移除超期回滚镜像: $ref"
+    else
+      if docker rmi "$ref" >/dev/null 2>&1; then
+        echo -e "  ${GREEN}[✓]${NC} 已移除超期回滚镜像: $ref"
+      else
+        echo -e "  ${YELLOW}[跳过]${NC} 回滚镜像仍被引用或删除失败: $ref"
+      fi
+    fi
+  done <<< "$entries"
 }
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -1283,6 +1389,9 @@ cleanup_stale_projects() {
 
   while IFS= read -r project; do
     [ -d "$project" ] || continue
+    if is_excluded_path "$project"; then
+      continue
+    fi
     local proj_name
     proj_name=$(basename "$project")
 
@@ -1297,6 +1406,9 @@ cleanup_stale_projects() {
     for art_def in "${artifact_defs[@]}"; do
       IFS='|' read -r art_dir art_display <<< "$art_def"
       local art_path="$project/$art_dir"
+      if is_excluded_path "$art_path"; then
+        continue
+      fi
       if [ -d "$art_path" ]; then
         local sz
         sz=$(size_of "$art_path")
@@ -1313,6 +1425,9 @@ cleanup_stale_projects() {
     if [ -n "$nested_nm" ]; then
       while IFS= read -r nm_path; do
         [ -d "$nm_path" ] || continue
+        if is_excluded_path "$nm_path"; then
+          continue
+        fi
         local sz
         sz=$(size_of "$nm_path")
         if [ "$sz" -gt 5120 ]; then
@@ -1371,6 +1486,9 @@ cleanup_stale_projects() {
     local xcud_total=0
     while IFS= read -r xcud_dir; do
       [ -d "$xcud_dir" ] || continue
+      if is_excluded_path "$xcud_dir"; then
+        continue
+      fi
       local sz
       sz=$(size_of "$xcud_dir")
       xcud_total=$((xcud_total + sz))
@@ -1442,6 +1560,62 @@ cleanup_simulator_caches() {
 }
 
 
+# ────────────────────────────────────────────────────────────────────────────
+# 19. 兜底备份保留策略
+#     背景: 数据库备份、基础镜像归档等兜底文件只需保留最近 N 份，旧的占空间
+#     数据源: RETENTION_RULES (cleanup-data.sh)
+#     格式: "目录路径|glob模式|保留最近数量|显示名|阈值KB|提示语"
+# ────────────────────────────────────────────────────────────────────────────
+cleanup_retention_backups() {
+  section "兜底备份保留策略"
+
+  if [ ${#RETENTION_RULES[@]} -eq 0 ] 2>/dev/null; then
+    echo -e "  ${CYAN}[跳过]${NC} 无备份保留规则"
+    return
+  fi
+
+  local rule dir_tmpl glob_pattern keep display_name threshold prompt_msg
+  for rule in "${RETENTION_RULES[@]}"; do
+    IFS='|' read -r dir_tmpl glob_pattern keep display_name threshold prompt_msg <<< "$rule"
+    local dir
+    eval "dir=\"$dir_tmpl\""
+    [ -d "$dir" ] || continue
+    case "$keep" in
+      ''|*[!0-9]*) keep=1 ;;
+    esac
+    [ "$keep" -ge 0 ] 2>/dev/null || keep=1
+
+    local files idx=0 old_files="" old_total=0 f sz
+    files=$(ls -1t "$dir"/$glob_pattern 2>/dev/null || true)
+    [ -z "$files" ] && continue
+
+    while IFS= read -r f; do
+      [ -z "$f" ] && continue
+      idx=$((idx + 1))
+      if [ "$idx" -gt "$keep" ]; then
+        sz=$(size_of "$f")
+        old_total=$((old_total + sz))
+        old_files="${old_files}${f}"$'\n'
+      fi
+    done <<< "$files"
+
+    [ -z "$old_files" ] && continue
+
+    if [ "$old_total" -ge "${threshold:-0}" ]; then
+      echo -e "  $display_name: 共 $idx 份，保留最近 $keep 份，可清理 $((idx - keep)) 份 ($(human_size $old_total))"
+      if confirm "$prompt_msg"; then
+        local before=$old_total
+        while IFS= read -r f; do
+          [ -z "$f" ] && continue
+          cache_remove "$f"
+        done <<< "$old_files"
+        calc_freed "$before" 0
+      fi
+    fi
+  done
+  report_section
+}
+
 
 # ────────────────────────────────────────────────────────────────────────────
 # 16. 手动操作提醒
@@ -1510,6 +1684,7 @@ cleanup_logs                # 应用日志
 cleanup_crash_reports       # 崩溃报告
 cleanup_stale_projects      # 不活跃项目编译产物 (~/Code 中 10+ 天不活跃)
 cleanup_simulator_caches     # iOS 模拟器 dyld 缓存 (需要 sudo)
+cleanup_retention_backups    # 兜底备份保留策略（只留最近 N 份）
 cleanup_auto_discover        # 自动发现 (--discover 时激活)
 cleanup_manual_reminders     # 手动操作提醒 (SIP/GUI)
 cleanup_trash               # 废纸篓
