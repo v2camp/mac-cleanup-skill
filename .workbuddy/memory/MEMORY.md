@@ -37,6 +37,15 @@
 - `confirm()` 在 DRY_RUN 下恒返回 0，**不能**用它决定外部 CLI 是否执行。
   不可逆 CLI（brew / pnpm / simctl / docker）必须走 `run_cli "描述" cmd...`。
 - 新增模块的检查清单：语法 + 回归测试 + PATH 探针 + 同步 + 在已安装副本上跑 dry-run。
+- 引擎 `-y` 无单模块开关。要排除个别模块时走**临时副本**：把 4 个 .sh 复制到
+  `~/.mac-cleanup/.run-<date>/`（勿改 skill 目录），改副本 MAIN 与 CLI 分支，
+  再用副本 dry-run 与原预览 diff 目标清单，确认「只少被排除项」才 `-y`，用完删副本。
+  漏复制 `app-orphans.sh` 会让 `cleanup_orphan_ids` 二次核验失效。
+- WorkBuddy 的 `BASH_ENV` 会 `export -f rm unlink rmdir`，改 PATH 绕不过 shell 函数；
+  副本内需自行定义 `rm() { /bin/rm "$@"; }`。批量阈值 50，缓存目录普遍超限。
+- **`safe_remove` 的「可恢复」在本机不成立**：`FXRemoveOldTrashItems=1`，
+  `mv` 进 `~/.Trash` 后文件被 Finder 自动清空（2026-11-21 实测 4.1GB 全部消失）。
+  需保留可恢复性时应改投 `~/.Trash` 之外的隔离目录，或提前如实声明等同不可恢复。
 
 ## 测试
 - `./tests/disk-8020.test.sh`（12 项断言）。覆盖两类历史缺陷：
@@ -63,3 +72,14 @@
   `~/Library/Application Support/kunpeng-agent/base-image/kunpeng-agent-base-*.tar`（保留 `.fingerprint` 标记）；
   旧文件由 `cleanup_retention_backups` 按 `RETENTION_RULES` 清理。
 - `STALE_PROJECT_EXCLUDE` 排除 `~/Code/personal/kunpeng-agent`，避免不活跃项目模块误删前端依赖。
+
+## 清理例外（禁止清理的在用工具链缓存）
+- `~/Library/Application Support/playwright-browsers`：Playwright 浏览器二进制，约 539MB。
+  2026-09-27 曾以「15d 未动」为由把它加进 data.txt 的 `APP_CACHE_RULES`，2026-12-12 已移除。
+  理由已过期：Ydisks-Xianyu-Helper 的 e2e-local 是日常门禁，每次都要它；`cache_remove` 是
+  `rm -rf`，删掉即整份重下（Playwright 安装幂等，但重下量约 539MB）。
+- 位置由 `~/.zshenv` 的 `PLAYWRIGHT_BROWSERS_PATH` 机器级指定，所有前端项目与 worktree 共用。
+- 该目录不在任何发现通道的扫描面内：`scan-discover.sh` 只扫 Containers / Application Support /
+  home dotfiles / `~/.cache`，`app-orphans.sh` 只认 bundle id 形状，`disk-8020.sh` 只读。
+  所以不会被自动追加回来，但**人工审计时要主动跳过**。
+- 回收空间只删单个旧版本子目录（`chromium-<旧构建号>`），禁止整目录删除。
