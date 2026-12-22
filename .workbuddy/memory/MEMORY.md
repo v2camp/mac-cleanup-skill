@@ -15,8 +15,8 @@
   符号链接型技能不需要该文件）。确认稳定后可删。
 
 ## 架构约定
-- 三层职责不可混：数据轮（cleanup-data.sh = Tier1，~/.mac-cleanup/data.txt = Tier2）、
-  代码轮（mac-cleanup.sh 引擎，18 模块）、发现层（三个通道）。
+- 三层职责不可混：数据轮（scripts/cleanup-data.sh = Tier1，~/.mac-cleanup/data.txt = Tier2）、
+  代码轮（mac-cleanup.sh 引擎，19 模块）、发现层（三个通道）。
 - 发现层三通道：A `scan-discover.sh` 是 pattern-first，可 `--apply` 写数据；
   B `disk-8020.sh` 是 size-first，**严格只读，永不写 data.txt**；
   C `app-orphans.sh` 是 identity-first（v1.4），只读，仅 `--emit-rules` 写 A 级规则。
@@ -37,10 +37,11 @@
 - `confirm()` 在 DRY_RUN 下恒返回 0，**不能**用它决定外部 CLI 是否执行。
   不可逆 CLI（brew / pnpm / simctl / docker）必须走 `run_cli "描述" cmd...`。
 - 新增模块的检查清单：语法 + 回归测试 + PATH 探针 + 同步 + 在已安装副本上跑 dry-run。
-- 引擎 `-y` 无单模块开关。要排除个别模块时走**临时副本**：把 4 个 .sh 复制到
-  `~/.mac-cleanup/.run-<date>/`（勿改 skill 目录），改副本 MAIN 与 CLI 分支，
+- 引擎 `-y` 无单模块开关。要排除个别模块时走**临时副本**（勿改 skill 目录）：把 `mac-cleanup.sh`
+  与整个 `scripts/` 目录复制到 `~/.mac-cleanup/.run-<date>/`，**保持 `scripts/` 子目录**——引擎按
+  `$SCRIPT_DIR/scripts/` 定位辅助脚本，平铺复制会找不到数据层；在副本上改 MAIN 与 CLI 分支，
   再用副本 dry-run 与原预览 diff 目标清单，确认「只少被排除项」才 `-y`，用完删副本。
-  漏复制 `app-orphans.sh` 会让 `cleanup_orphan_ids` 二次核验失效。
+  漏复制 `scripts/app-orphans.sh` 会让 `cleanup_orphan_ids` 二次核验失效。
 - WorkBuddy 的 `BASH_ENV` 会 `export -f rm unlink rmdir`，改 PATH 绕不过 shell 函数；
   副本内需自行定义 `rm() { /bin/rm "$@"; }`。批量阈值 50，缓存目录普遍超限。
 - **`safe_remove` 的「可恢复」在本机不成立**：`FXRemoveOldTrashItems=1`，
