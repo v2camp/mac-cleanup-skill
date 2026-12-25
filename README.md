@@ -65,6 +65,7 @@ script-reference.md     # 脚本架构、数据格式与迭代清单
 - 声明集不完整时输出零结果：宁可报「零孤儿」，不给猜出来的清单。
 - 删除孤儿数据走废纸篓（`safe_remove`），Docker prune 等不可逆操作需要二次确认。
 - Docker 清理会跳过 `PROTECT_DOCKER_IMAGES` / `PROTECT_DOCKER_VOLUMES` 命中的受保护资源；命中时不做 `docker system prune -af --volumes`，仅清悬空镜像并按 `DOCKER_ROLLBACK_KEEP` 回收超期回滚镜像。
+- `PROTECT_DOCKER_PAUSED_IMAGES=true`（默认开启）：独立（非备份）暂停镜像一律不删，不做 `system prune` 也不做 `image prune`，只按 `DOCKER_ROLLBACK_PATTERN` / `DOCKER_ROLLBACK_KEEP` 回收超期回滚备份镜像；磁盘兜底备份仍由 `RETENTION_RULES` 清理旧文件。
 - 兜底备份按 `RETENTION_RULES` 只保留最近 N 份（当前：kunpeng-agent 数据库备份与基础镜像归档各保留最新 1 份），旧的可清理。
 
 ## 测试

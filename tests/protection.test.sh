@@ -8,6 +8,7 @@
 #   4. 无受保护资源时保持原有 docker system prune -af --volumes 行为
 #   5. RETENTION_RULES 保留最新 N 份、删除旧文件；dry-run 不删除
 #   6. STALE_PROJECT_EXCLUDE 前缀匹配生效
+#   7. PROTECT_DOCKER_PAUSED_IMAGES=true 时，不删独立（非备份）暂停镜像，仅回收超期回滚备份
 #
 # 用法: ./tests/protection.test.sh
 set -u
@@ -99,6 +100,8 @@ kunpeng-agent:rollback-20261220-2
 kunpeng-agent:rollback-20261221-3
 node:24-trixie-slim
 unrelated-app:latest
+dify-api:paused-20261101
+agent-course:v2-paused
 EOF
 cat > "$PROT_DIR/volumes.txt" <<'EOF'
 ydisks-xianyu-helper_postgres_data
@@ -110,6 +113,7 @@ cat > "$PROT_DIR/entries.txt" <<'EOF'
 2026-12-20 12:00:00 +0800 CST|kunpeng-agent:rollback-20261220-2
 2026-12-19 12:00:00 +0800 CST|kunpeng-agent:rollback-20261219-1
 2026-12-18 12:00:00 +0800 CST|kunpeng-agent:local
+2026-11-01 12:00:00 +0800 CST|dify-api:paused-20261101
 EOF
 
 OPEN_DIR="$FX/docker-open"
@@ -121,7 +125,10 @@ EOF
 : > "$OPEN_DIR/entries.txt"
 
 run_cleanup_docker() {
-  local fixture_dir="$1" log_file="$2" out_file="$3"
+  local fixture_dir="$1" log_file="$2" out_file="$3" protect_paused="${4:-true}"
+  # Tier 2 覆盖 Tier 1（引擎先 source cleanup-data.sh，再 source ~/.mac-cleanup/data.txt）
+  mkdir -p "$FX/home/.mac-cleanup"
+  printf 'PROTECT_DOCKER_PAUSED_IMAGES=%s\n' "$protect_paused" > "$FX/home/.mac-cleanup/data.txt"
   (
     set --
     export HOME="$FX/home"
@@ -163,8 +170,10 @@ echo "== 数据层登记 =="
   echo "vol-count=${#PROTECT_DOCKER_VOLUMES[@]}"
   echo "ret-count=${#RETENTION_RULES[@]}"
   echo "exclude-count=${#STALE_PROJECT_EXCLUDE[@]}"
+  echo "protect-paused=${PROTECT_DOCKER_PAUSED_IMAGES:-false}"
 ) > "$FX/data-out.txt" 2>&1
-check "数据版本 1.5.0" "data-version=1.5.0" "$(grep '^data-version=' "$FX/data-out.txt")"
+check "数据版本 1.5.1" "data-version=1.5.1" "$(grep '^data-version=' "$FX/data-out.txt")"
+check "独立暂停镜像保护已开启" "protect-paused=true" "$(grep '^protect-paused=' "$FX/data-out.txt")"
 check "受保护镜像规则已登记" "img-count=7" "$(grep '^img-count=' "$FX/data-out.txt")"
 check "受保护卷规则已登记" "vol-count=3" "$(grep '^vol-count=' "$FX/data-out.txt")"
 check "备份保留规则已登记" "ret-count=2" "$(grep '^ret-count=' "$FX/data-out.txt")"
@@ -195,17 +204,30 @@ run_cleanup_docker "$PROT_DIR" "$DOCKER_LOG" "$FX/docker-protected-out.txt"
 PROT_OUT="$(cat "$FX/docker-protected-out.txt")"
 PROT_LOG="$(cat "$DOCKER_LOG")"
 check_contains "输出受保护提示" "检测到受保护资源" "$PROT_OUT"
+check_contains "输出独立暂停镜像保护提示" "独立（非备份）暂停镜像不删除" "$PROT_OUT"
 check_not_contains "未调用 docker system prune" "system prune" "$PROT_LOG"
-check_contains "调用悬空镜像清理" "image prune -f" "$PROT_LOG"
+check_not_contains "不调用 image prune（避免误删独立暂停镜像）" "image prune -f" "$PROT_LOG"
+check_not_contains "不删除独立暂停镜像" "rmi dify-api:paused-20261101" "$PROT_LOG"
 check_contains "回收最旧的回滚镜像" "rmi kunpeng-agent:rollback-20261219-1" "$PROT_LOG"
 check_not_contains "保留最近两个回滚镜像" "rmi kunpeng-agent:rollback-20261220-2" "$PROT_LOG"
 check_not_contains "不删除生产镜像" "rmi kunpeng-agent:local" "$PROT_LOG"
 check_not_contains "不清理数据卷" "volume prune" "$PROT_LOG"
 
-echo "== Docker 无保护分支 =="
+echo "== Docker 仅独立暂停镜像保护（无其他受保护资源）=="
+DOCKER_LOG3="$FX/docker-paused.log"
+: > "$DOCKER_LOG3"
+run_cleanup_docker "$OPEN_DIR" "$DOCKER_LOG3" "$FX/docker-paused-out.txt" true
+PAUSED_OUT="$(cat "$FX/docker-paused-out.txt")"
+PAUSED_LOG="$(cat "$DOCKER_LOG3")"
+check_contains "仅开启暂停镜像保护即进入保护分支" "检测到受保护资源" "$PAUSED_OUT"
+check_not_contains "仅开启暂停镜像保护也不做 system prune" "system prune" "$PAUSED_LOG"
+check_not_contains "仅开启暂停镜像保护也不做 image prune" "image prune -f" "$PAUSED_LOG"
+check_contains "仍执行超期回滚备份回收" "无回滚镜像需要回收" "$PAUSED_OUT"
+
+echo "== Docker 关闭保护时的原行为 =="
 DOCKER_LOG2="$FX/docker-open.log"
 : > "$DOCKER_LOG2"
-run_cleanup_docker "$OPEN_DIR" "$DOCKER_LOG2" "$FX/docker-open-out.txt"
+run_cleanup_docker "$OPEN_DIR" "$DOCKER_LOG2" "$FX/docker-open-out.txt" false
 OPEN_OUT="$(cat "$FX/docker-open-out.txt")"
 OPEN_LOG="$(cat "$DOCKER_LOG2")"
 check_contains "无受保护资源时保留原 system prune" "system prune -af --volumes" "$OPEN_LOG"

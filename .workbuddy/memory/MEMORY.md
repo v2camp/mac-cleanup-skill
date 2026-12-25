@@ -61,11 +61,15 @@
 - `~/.mac-cleanup/data.txt` 里用 `\$HOME/...`（转义），与 Tier1 保持一致。
 - 新增 `DEDUP_*` 时注意 `set -u`：该变量由 Tier1 预声明，data.txt 里只能 `+=` 式拼接。
 
-## 受保护资源与兜底备份（v1.5）
+## 受保护资源与兜底备份（v1.5.1）
 - `cleanup_docker` 检测到 `PROTECT_DOCKER_IMAGES` / `PROTECT_DOCKER_VOLUMES` 命中时，
   不再执行 `docker system prune -af --volumes`，只清悬空镜像 + 按 `DOCKER_ROLLBACK_KEEP`（默认 2）
   回收超期回滚镜像；构建缓存不清理。原因是 `-af --volumes` 会删掉 kunpeng-agent 的基础镜像、
   回滚标签、构建镜像与数据卷（`ydisks-xianyu-helper_*`）。
+- `PROTECT_DOCKER_PAUSED_IMAGES=true` 保护独立（非备份）暂停镜像：强制走保护分支，不执行
+  `system prune` 也不执行 `image prune`，只回收 `*:rollback-*` 中超过 KEEP 的旧回滚备份；
+  磁盘上的兜底备份（SQL / tar）仍由 `RETENTION_RULES` 保留最近 N 份、旧的可清。
+  原则：**旧备份可清，独立暂停镜像不删**。
 - kunpeng-agent 受保护项：`kunpeng-agent:local`、`kunpeng-agent-base:*`、`*:rollback-*`、
   `*node:24-trixie-slim`、`*golang:1.26-trixie`、`*docker/dockerfile:1.7`、`*postgres:17-trixie`；
   卷 `ydisks-xianyu-helper_postgres_data/app_data/browser_data`。

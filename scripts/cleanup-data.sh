@@ -13,7 +13,7 @@
 #    去重列表用 "|" 分隔关键词
 # ============================================================================
 
-DATA_VERSION="1.5.0"
+DATA_VERSION="1.5.1"
 
 # ── 去重列表 ─────────────────────────────────────────────────────────────────
 # 自动发现模块跳过已覆盖的路径，避免重复报告
@@ -174,6 +174,14 @@ PROTECT_DOCKER_VOLUMES=(
 # 回滚镜像保留数量与匹配模式（与 kunpeng-agent 仓库 scripts/docker-gc.sh 的 KEEP=2 对齐）
 DOCKER_ROLLBACK_KEEP=2
 DOCKER_ROLLBACK_PATTERN="*:rollback-*"
+
+# ── 独立（非备份）暂停镜像保护（绝不删除）──────────────────────────────────
+# 背景: 本机有暂停/停止项目栈留下的独立镜像（非回滚备份），虽未被运行中容器引用，
+#       但属于用户保留的暂停资源；docker system prune -af / image prune -f 会误删。
+# 开启后: cleanup_docker 强制走保护分支，不做 system prune / image prune，
+#         仅按 DOCKER_ROLLBACK_PATTERN + DOCKER_ROLLBACK_KEEP 回收超期回滚备份镜像；
+#         磁盘上的兜底备份文件仍由 RETENTION_RULES 管理（可清理长久不用的旧备份）。
+PROTECT_DOCKER_PAUSED_IMAGES=true
 
 # ── 兜底备份保留策略（只保留最近 N 份，其余可清理）───────────────────────
 # 格式: "目录路径|glob模式|保留最近数量|显示名|阈值KB|提示语"

@@ -173,7 +173,7 @@ STALE_ARTIFACT_DEFS=(
 
 脚本在 `STALE_PROJECT_DIR` 下查找 `STALE_DAYS` 天不活跃的项目，逐个检查这些目录。
 
-#### 受保护 Docker 资源 (v1.5)
+#### 受保护 Docker 资源 (v1.5.1)
 
 ```bash
 PROTECT_DOCKER_IMAGES=(
@@ -186,10 +186,16 @@ PROTECT_DOCKER_VOLUMES=(
 )
 DOCKER_ROLLBACK_KEEP=2
 DOCKER_ROLLBACK_PATTERN="*:rollback-*"
+PROTECT_DOCKER_PAUSED_IMAGES=true
 ```
 
 `cleanup_docker` 检测到任一受保护镜像或卷时，跳过 `docker system prune -af --volumes`，
 只清理悬空镜像并按 `DOCKER_ROLLBACK_KEEP` 回收超期回滚镜像；构建缓存不清理。
+
+`PROTECT_DOCKER_PAUSED_IMAGES=true` 时进一步禁止 `docker image prune -f`，且即使无其他
+受保护资源命中也不进入无保护分支：独立（非备份）暂停镜像一律保留，只回收超过保留数量的
+`DOCKER_ROLLBACK_PATTERN` 备份镜像；磁盘备份文件仍由 `RETENTION_RULES` 回收。可在
+`~/.mac-cleanup/data.txt` 中设为 `false` 关闭该保护。
 
 #### 兜底备份保留策略 (v1.5)
 
@@ -217,7 +223,7 @@ STALE_PROJECT_EXCLUDE=(
 | # | 模块 | 函数 | 数据来源 | 特殊处理 |
 |---|------|------|---------|---------|
 | 1 | 代码签名缓存 | `cleanup_code_sign_clone` | CODE_SIGN_RULES | find + sudo rm |
-| 2 | Docker | `cleanup_docker` | PROTECT_DOCKER_IMAGES, PROTECT_DOCKER_VOLUMES, DOCKER_ROLLBACK_* | 受保护资源存在时跳过 system prune，仅清悬空镜像 + 超期回滚镜像；日志 + 下载残留 |
+| 2 | Docker | `cleanup_docker` | PROTECT_DOCKER_IMAGES, PROTECT_DOCKER_VOLUMES, PROTECT_DOCKER_PAUSED_IMAGES, DOCKER_ROLLBACK_* | 受保护资源或暂停镜像保护开启时跳过 system prune；暂停镜像保护开启时跳过 image prune，仅回收超期回滚备份；日志 + 下载残留 |
 | 3 | Xcode | `cleanup_xcode` | XCODE_CACHE_RULES | 模拟器用 xcrun simctl (CLI) |
 | 4 | 编辑器缓存 | `cleanup_editor_caches` | EDITOR_AS_CACHES, IDE_LIB_CACHES, SHIPIT_CACHES | 无 |
 | 5 | Homebrew | `cleanup_homebrew` | 无 (CLI) | `brew cleanup` 命令 |

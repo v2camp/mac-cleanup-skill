@@ -395,8 +395,9 @@ cleanup_pnpm() {
 # ────────────────────────────────────────────────────────────────────────────
 # 5. Docker 清理（镜像/容器/卷/构建缓存）
 #    前提: Docker Desktop 需要在运行中
-#    保护: 检测到 PROTECT_DOCKER_IMAGES / PROTECT_DOCKER_VOLUMES 时，
-#          跳过 docker system prune -af --volumes，仅清理悬空镜像与超期回滚镜像
+#    保护: 检测到 PROTECT_DOCKER_IMAGES / PROTECT_DOCKER_VOLUMES，或开启
+#          PROTECT_DOCKER_PAUSED_IMAGES 时，跳过 docker system prune -af --volumes。
+#          开启独立暂停镜像保护时，不执行 image prune，仅回收超期回滚备份镜像。
 # ────────────────────────────────────────────────────────────────────────────
 cleanup_docker() {
   section "Docker 未使用资源"
@@ -414,7 +415,11 @@ cleanup_docker() {
   echo "  当前 Docker 资源使用情况:"
   docker system df 2>/dev/null | sed 's/^/    /'
 
-  # ── 受保护资源检测（PROTECT_DOCKER_IMAGES / PROTECT_DOCKER_VOLUMES）──
+  # ── 受保护资源检测（PROTECT_DOCKER_IMAGES / PROTECT_DOCKER_VOLUMES / 独立暂停镜像）──
+  local protect_paused=false
+  if [ "${PROTECT_DOCKER_PAUSED_IMAGES:-false}" = "true" ]; then
+    protect_paused=true
+  fi
   local protected_images="" protected_volumes=""
   local image_ref volume_name
   while IFS= read -r image_ref; do
@@ -430,7 +435,7 @@ cleanup_docker() {
     fi
   done <<< "$(docker volume ls --format '{{.Name}}' 2>/dev/null || true)"
 
-  if [ -n "$protected_images" ] || [ -n "$protected_volumes" ]; then
+  if [ -n "$protected_images" ] || [ -n "$protected_volumes" ] || $protect_paused; then
     echo -e "  ${YELLOW}[保护]${NC} 检测到受保护资源，跳过 docker system prune -af --volumes"
     if [ -n "$protected_images" ]; then
       echo -e "    受保护镜像:"
@@ -440,11 +445,17 @@ cleanup_docker() {
       echo -e "    受保护卷:"
       printf '%s' "$protected_volumes" | sed '/^$/d; s/^/      - /'
     fi
-    echo -e "    ${DIM}构建缓存与受保护镜像/卷不会清理；仅处理悬空镜像与超期回滚镜像${NC}"
-
-    if confirm "清理悬空镜像 (dangling) 并回收超期回滚镜像?"; then
-      run_cli "docker image prune -f" docker image prune -f
-      cleanup_old_rollback_images
+    if $protect_paused; then
+      echo -e "    ${DIM}独立（非备份）暂停镜像不删除；仅回收超期回滚备份镜像${NC}"
+      if confirm "回收超期回滚备份镜像?"; then
+        cleanup_old_rollback_images
+      fi
+    else
+      echo -e "    ${DIM}构建缓存与受保护镜像/卷不会清理；仅处理悬空镜像与超期回滚镜像${NC}"
+      if confirm "清理悬空镜像 (dangling) 并回收超期回滚镜像?"; then
+        run_cli "docker image prune -f" docker image prune -f
+        cleanup_old_rollback_images
+      fi
     fi
   else
     if confirm "清理所有未使用的 Docker 资源 (dangling 镜像、停止的容器、未用卷)?"; then

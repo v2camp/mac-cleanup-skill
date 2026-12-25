@@ -299,12 +299,18 @@ MANUAL_REMINDERS=(
 
 **硬性规则：** 路径使用 `$HOME`；所有操作支持 `-n` dry-run；macOS bash 3.2 兼容。
 
-## 受保护资源与兜底备份（v1.5）
+## 受保护资源与兜底备份（v1.5.1）
 
 `cleanup_docker` 会先扫描 `PROTECT_DOCKER_IMAGES` 与 `PROTECT_DOCKER_VOLUMES`：
 只要命中任一受保护资源，就跳过 `docker system prune -af --volumes`（不清构建缓存、镜像与卷），
 只提供「悬空镜像清理 + 超期回滚镜像回收」。回滚镜像按 `DOCKER_ROLLBACK_KEEP`（默认 2）保留最近几份，
 更早的按创建时间清理；`cleanup_stale_projects` 会跳过 `STALE_PROJECT_EXCLUDE` 前缀下的路径。
+
+`PROTECT_DOCKER_PAUSED_IMAGES=true`（默认开启）进一步保护**独立的（非备份）暂停镜像**：
+即使没有命中下面的受保护清单，也强制走保护分支，不执行 `docker system prune -af --volumes`
+与 `docker image prune -f`，只回收 `DOCKER_ROLLBACK_PATTERN`（`*:rollback-*`）中超过
+`DOCKER_ROLLBACK_KEEP` 的旧回滚备份；磁盘上的数据库备份与基础镜像归档继续由
+`RETENTION_RULES` 按 mtime 清理旧文件。即：**旧备份可清，独立暂停镜像不删**。
 
 当前 Tier 1 已登记 **kunpeng-agent 本地部署** 的不可清理项：
 
@@ -312,7 +318,8 @@ MANUAL_REMINDERS=(
 |------|---------|------|
 | 镜像 | `kunpeng-agent:local` | 生产运行镜像 |
 | 镜像 | `kunpeng-agent-base:*` | 运行时基础镜像（Node/Playwright/Chromium），重建需下载 |
-| 镜像 | `*:rollback-*` | 回滚备份，只保留最近 2 个 |
+| 镜像 | `*:rollback-*` | 回滚备份，只保留最近 2 个，更早的可清理 |
+| 独立镜像 | 所有非备份（不匹配 `*:rollback-*`）的暂停/闲置镜像 | 用户保留的暂停资源，`PROTECT_DOCKER_PAUSED_IMAGES=true` 下绝不删除 |
 | 镜像 | `*node:24-trixie-slim`、`*golang:1.26-trixie`、`*docker/dockerfile:1.7`、`*postgres:17-trixie` | 离线重建所需构建/运行镜像 |
 | 数据卷 | `ydisks-xianyu-helper_postgres_data`、`ydisks-xianyu-helper_app_data`、`ydisks-xianyu-helper_browser_data` | 数据库、应用数据与浏览器数据 |
 | 构建缓存 | Docker build cache | 保留可避免下次构建重新下载 npm/Go 依赖 |
